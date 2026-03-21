@@ -112,7 +112,8 @@ func (rs *RegionStore) LoadChunk(cx, cz int32) (*Chunk, error) {
 
 	if !ok {
 		// Region not loaded, try to open it
-		region, err := rs.openRegion(rx, rz)
+		var err error
+		region, err = rs.openRegion(rx, rz)
 		if err != nil {
 			return nil, err
 		}
@@ -200,13 +201,33 @@ func (rs *RegionStore) openOrCreateRegion(rx, rz int32) (*RegionFile, error) {
 	return region, nil
 }
 
-// loadRegionFile loads region metadata from disk
+// loadRegionFile loads region metadata from disk, initializing empty files
 func (rs *RegionStore) loadRegionFile(file *os.File, path string, rx, rz int32) (*RegionFile, error) {
 	region := &RegionFile{
 		path: path,
 		rx:   rx,
 		rz:   rz,
 		file: file,
+	}
+
+	// Check file size
+	stat, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat region file: %w", err)
+	}
+
+	// Initialize new file with empty headers
+	if stat.Size() == 0 {
+		// Write empty headers (location table + timestamp table = 8KB)
+		headers := make([]byte, RegionHeaderSize*2)
+		if _, err := file.Write(headers); err != nil {
+			return nil, fmt.Errorf("initialize region headers: %w", err)
+		}
+		if err := file.Sync(); err != nil {
+			return nil, fmt.Errorf("sync region file: %w", err)
+		}
+		// locations and timestamps are already zero-initialized
+		return region, nil
 	}
 
 	// Read location table

@@ -12,11 +12,12 @@ type VarInt int32
 func ReadVarInt(r io.Reader) (VarInt, error) {
 	var result int32
 	var bytesRead int
+	buf := make([]byte, 1)
 	for {
-		var b byte
-		if _, err := r.Read([]byte{b}); err != nil {
+		if _, err := r.Read(buf); err != nil {
 			return 0, err
 		}
+		b := buf[0]
 		bytesRead++
 		result |= int32(b&0x7F) << (7 * (bytesRead - 1))
 		if bytesRead > 5 {

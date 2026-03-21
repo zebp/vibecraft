@@ -416,7 +416,7 @@ func (w *nbtWriter) writeNamedTag(name string, tag nbtTag) error {
 	tagType := tag.getType()
 	w.writeByte(tagType)
 
-	if tagType != TagEnd && name != "" {
+	if tagType != TagEnd {
 		w.writeString(name)
 	}
 
