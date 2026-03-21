@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"zebp.dev/vibecraft/pkg/protocol"
+	"zebp.dev/vibecraft/pkg/world"
 )
 
 const (
@@ -25,6 +26,7 @@ type Server struct {
 	players   map[string]*Player
 	mu        sync.RWMutex
 	entityIDs atomic.Int32
+	world     *world.World
 }
 
 type Player struct {
@@ -45,6 +47,7 @@ func New(cfg Config) *Server {
 		ctx:     ctx,
 		cancel:  cancel,
 		players: make(map[string]*Player),
+		world:   world.New(),
 	}
 }
 
@@ -253,6 +256,11 @@ func (s *Server) GetAllPlayers() []*Player {
 		players = append(players, p)
 	}
 	return players
+}
+
+// GetWorld returns the world instance
+func (s *Server) GetWorld() interface{} {
+	return s.world
 }
 
 // Ensure Server implements protocol.SessionHandlers

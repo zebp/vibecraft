@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"time"
+
+	"zebp.dev/vibecraft/pkg/world"
 )
 
 // Session manages a single client connection through all protocol states
@@ -23,6 +25,7 @@ type SessionHandlers interface {
 	RegisterPlayer(username string, conn net.Conn) (entityID int32, err error)
 	UnregisterPlayer(username string)
 	UpdatePlayerPosition(username string, x, y, z float64, yaw, pitch float32, onGround bool)
+	GetWorld() interface{}
 }
 
 func NewSession(conn net.Conn, handlers SessionHandlers) *Session {
@@ -266,6 +269,11 @@ func (s *Session) handlePlay() error {
 
 	s.keepAlive = time.Now()
 
+	// Send chunks to the player
+	if err := s.sendChunks(); err != nil {
+		return fmt.Errorf("send chunks: %w", err)
+	}
+
 	// Set initial position and broadcast to other players
 	s.handlers.UpdatePlayerPosition(s.username, 0, 100, 0, 0, 0, true)
 
@@ -474,4 +482,30 @@ func (s *Session) sendDisconnect(reason string) {
 	}
 
 	packet.WriteTo(s.conn)
+}
+
+func (s *Session) sendChunks() error {
+	// Get the world from handlers
+	w, ok := s.handlers.GetWorld().(*world.World)
+	if !ok {
+		return nil
+	}
+
+	// Send chunks in a radius around spawn (0, 0)
+	const viewDistance = 3
+	for x := -viewDistance; x <= viewDistance; x++ {
+		for z := -viewDistance; z <= viewDistance; z++ {
+			chunk := w.GetChunk(int32(x), int32(z))
+			if err := SendChunkDataPacket(s.conn, chunk); err != nil {
+				return fmt.Errorf("send chunk %d,%d: %w", x, z, err)
+			}
+		}
+	}
+
+	// Set the center chunk
+	if err := SendCenterChunkPacket(s.conn, 0, 0); err != nil {
+		return fmt.Errorf("send center chunk: %w", err)
+	}
+
+	return nil
 }
