@@ -1,0 +1,370 @@
+package protocol
+
+import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"net"
+	"time"
+)
+
+// Session manages a single client connection through all protocol states
+type Session struct {
+	conn      net.Conn
+	state     State
+	handlers  SessionHandlers
+	username  string
+	entityID  int32
+	keepAlive time.Time
+}
+
+// SessionHandlers provides callbacks for session events
+type SessionHandlers interface {
+	RegisterPlayer(username string, conn net.Conn) (entityID int32, err error)
+	UnregisterPlayer(username string)
+}
+
+func NewSession(conn net.Conn, handlers SessionHandlers) *Session {
+	return &Session{
+		conn:     conn,
+		state:    StateHandshake,
+		handlers: handlers,
+	}
+}
+
+func (s *Session) Run() error {
+	for {
+		switch s.state {
+		case StateHandshake:
+			if err := s.handleHandshake(); err != nil {
+				return fmt.Errorf("handshake: %w", err)
+			}
+		case StateStatus:
+			if err := HandleStatus(s.conn); err != nil {
+				return fmt.Errorf("status: %w", err)
+			}
+			return nil
+		case StateLogin:
+			if err := s.handleLogin(); err != nil {
+				return fmt.Errorf("login: %w", err)
+			}
+		case StateConfiguration:
+			if err := s.handleConfiguration(); err != nil {
+				return fmt.Errorf("configuration: %w", err)
+			}
+		case StatePlay:
+			if err := s.handlePlay(); err != nil {
+				return fmt.Errorf("play: %w", err)
+			}
+			return nil
+		default:
+			return fmt.Errorf("unknown state: %v", s.state)
+		}
+	}
+}
+
+func (s *Session) handleHandshake() error {
+	packet, err := ReadPacket(s.conn)
+	if err != nil {
+		return fmt.Errorf("read handshake packet: %w", err)
+	}
+
+	if packet.ID != 0x00 {
+		return fmt.Errorf("unexpected packet ID in handshake: %d", packet.ID)
+	}
+
+	handshake, err := ReadHandshakePacket(packet.Data)
+	if err != nil {
+		return fmt.Errorf("parse handshake: %w", err)
+	}
+
+	// Check protocol version
+	if handshake.ProtocolVersion != 773 {
+		return fmt.Errorf("unsupported protocol version: %d (expected 773)", handshake.ProtocolVersion)
+	}
+
+	// Transition to next state
+	switch handshake.NextState {
+	case 1:
+		s.state = StateStatus
+	case 2:
+		s.state = StateLogin
+	default:
+		return fmt.Errorf("invalid next state: %d", handshake.NextState)
+	}
+
+	return nil
+}
+
+func (s *Session) handleLogin() error {
+	// Read login start packet
+	packet, err := ReadPacket(s.conn)
+	if err != nil {
+		return fmt.Errorf("read login start: %w", err)
+	}
+
+	if packet.ID != 0x00 {
+		return fmt.Errorf("unexpected packet ID in login: %d", packet.ID)
+	}
+
+	// Parse username
+	buf := bytes.NewReader(packet.Data)
+	usernameLen, err := ReadVarInt(buf)
+	if err != nil {
+		return fmt.Errorf("read username length: %w", err)
+	}
+
+	usernameBytes := make([]byte, int(usernameLen))
+	if _, err := buf.Read(usernameBytes); err != nil {
+		return fmt.Errorf("read username: %w", err)
+	}
+
+	s.username = string(usernameBytes)
+
+	// Send login success (offline mode - no encryption)
+	if err := s.sendLoginSuccess(); err != nil {
+		return fmt.Errorf("send login success: %w", err)
+	}
+
+	// Transition to configuration
+	s.state = StateConfiguration
+	return nil
+}
+
+func (s *Session) sendLoginSuccess() error {
+	var buf bytes.Buffer
+
+	// UUID (16 bytes) - use offline mode UUID
+	uuid := generateOfflineUUID(s.username)
+	buf.Write(uuid[:])
+
+	// Username
+	WriteString(&buf, s.username)
+
+	// Number of properties (VarInt) - 0 for offline mode
+	WriteVarInt(&buf, 0)
+
+	// Strict error handling (boolean) - false
+	buf.WriteByte(0)
+
+	packet := &Packet{
+		ID:   0x02,
+		Data: buf.Bytes(),
+	}
+
+	_, err := packet.WriteTo(s.conn)
+	return err
+}
+
+func (s *Session) handleConfiguration() error {
+	// Client sends plugin messages and known packs
+	// We need to acknowledge and then send server configuration
+
+	// Read client information
+	for {
+		packet, err := ReadPacket(s.conn)
+		if err != nil {
+			return fmt.Errorf("read configuration packet: %w", err)
+		}
+
+		switch packet.ID {
+		case 0x00: // Client information
+			// Acknowledge
+			if err := s.sendConfigurationAck(); err != nil {
+				return err
+			}
+		case 0x01: // Plugin message
+			// Acknowledge
+			if err := s.sendConfigurationAck(); err != nil {
+				return err
+			}
+		case 0x02: // Known packs
+			// Send registry data and finish configuration
+			if err := s.sendRegistryData(); err != nil {
+				return err
+			}
+			if err := s.sendFinishConfiguration(); err != nil {
+				return err
+			}
+			// Wait for client acknowledgement
+			ack, err := ReadPacket(s.conn)
+			if err != nil {
+				return fmt.Errorf("read configuration ack: %w", err)
+			}
+			if ack.ID != 0x03 {
+				return fmt.Errorf("unexpected packet during finish: %d", ack.ID)
+			}
+			s.state = StatePlay
+			return nil
+		default:
+			return fmt.Errorf("unexpected configuration packet: %d", packet.ID)
+		}
+	}
+}
+
+func (s *Session) sendConfigurationAck() error {
+	packet := &Packet{
+		ID:   0x03,
+		Data: []byte{},
+	}
+	_, err := packet.WriteTo(s.conn)
+	return err
+}
+
+func (s *Session) sendRegistryData() error {
+	// Send minimal registry data required for 1.21.10
+	// This is a simplified version - we need to send dimension type and biome registries
+
+	// For now, send empty registry data as a placeholder
+	// In a full implementation, this would include dimension types, biomes, etc.
+	var buf bytes.Buffer
+
+	// Registry ID
+	WriteString(&buf, "minecraft:dimension_type")
+	// Number of entries
+	WriteVarInt(&buf, 1)
+	// Entry name
+	WriteString(&buf, "minecraft:overworld")
+	// Has data
+	buf.WriteByte(1)
+	// Data (simplified)
+	WriteVarInt(&buf, 0)
+
+	packet := &Packet{
+		ID:   0x07,
+		Data: buf.Bytes(),
+	}
+
+	_, err := packet.WriteTo(s.conn)
+	return err
+}
+
+func (s *Session) sendFinishConfiguration() error {
+	packet := &Packet{
+		ID:   0x03,
+		Data: []byte{},
+	}
+	_, err := packet.WriteTo(s.conn)
+	return err
+}
+
+func (s *Session) handlePlay() error {
+	// Register player and get entity ID
+	entityID, err := s.handlers.RegisterPlayer(s.username, s.conn)
+	if err != nil {
+		s.sendDisconnect(err.Error())
+		return err
+	}
+	s.entityID = entityID
+	defer s.handlers.UnregisterPlayer(s.username)
+
+	// Send initial play state packets
+	if err := s.sendLoginPlay(); err != nil {
+		return fmt.Errorf("send login play: %w", err)
+	}
+
+	s.keepAlive = time.Now()
+
+	// Handle play state packets
+	for {
+		packet, err := ReadPacket(s.conn)
+		if err != nil {
+			return fmt.Errorf("read play packet: %w", err)
+		}
+
+		// Handle keep alive responses
+		if packet.ID == 0x18 {
+			s.keepAlive = time.Now()
+			continue
+		}
+
+		// Handle other play packets (movement, chat, block edits)
+		// TODO: Implement play packet handling
+	}
+}
+
+func (s *Session) sendLoginPlay() error {
+	// Send login play packet with spawn information
+	var buf bytes.Buffer
+
+	// Entity ID
+	binary.Write(&buf, binary.BigEndian, int32(1))
+	// Is hardcore
+	buf.WriteByte(0)
+	// Dimension count
+	WriteVarInt(&buf, 1)
+	WriteString(&buf, "minecraft:overworld")
+	// Max players (ignored by client)
+	WriteVarInt(&buf, 8)
+	// View distance
+	WriteVarInt(&buf, 10)
+	// Simulation distance
+	WriteVarInt(&buf, 10)
+	// Reduced debug info
+	buf.WriteByte(0)
+	// Enable respawn screen
+	buf.WriteByte(1)
+	// Limited crafting
+	buf.WriteByte(0)
+	// Dimension type
+	WriteVarInt(&buf, 0)
+	// Dimension name
+	WriteString(&buf, "minecraft:overworld")
+	// Hashed seed
+	binary.Write(&buf, binary.BigEndian, int64(1337))
+	// Game mode
+	buf.WriteByte(1) // Creative
+	// Previous game mode
+	buf.WriteByte(1)
+	// Is debug
+	buf.WriteByte(0)
+	// Is flat
+	buf.WriteByte(0)
+	// Has death location
+	buf.WriteByte(0)
+	// Portal cooldown
+	WriteVarInt(&buf, 0)
+
+	packet := &Packet{
+		ID:   0x2B,
+		Data: buf.Bytes(),
+	}
+
+	if _, err := packet.WriteTo(s.conn); err != nil {
+		return err
+	}
+
+	// Send player abilities (creative mode flying)
+	return s.sendPlayerAbilities()
+}
+
+func (s *Session) sendPlayerAbilities() error {
+	var buf bytes.Buffer
+
+	// Flags: invulnerable, flying, allow flying, creative mode
+	buf.WriteByte(0x0F)
+	// Flying speed
+	binary.Write(&buf, binary.BigEndian, float32(0.05))
+	// Field of view modifier
+	binary.Write(&buf, binary.BigEndian, float32(0.1))
+
+	packet := &Packet{
+		ID:   0x36,
+		Data: buf.Bytes(),
+	}
+
+	_, err := packet.WriteTo(s.conn)
+	return err
+}
+
+func (s *Session) sendDisconnect(reason string) {
+	var buf bytes.Buffer
+	WriteString(&buf, fmt.Sprintf(`{"text":"%s"}`, reason))
+
+	packet := &Packet{
+		ID:   0x1B,
+		Data: buf.Bytes(),
+	}
+
+	packet.WriteTo(s.conn)
+}
