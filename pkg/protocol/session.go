@@ -22,6 +22,7 @@ type Session struct {
 type SessionHandlers interface {
 	RegisterPlayer(username string, conn net.Conn) (entityID int32, err error)
 	UnregisterPlayer(username string)
+	UpdatePlayerPosition(username string, x, y, z float64, yaw, pitch float32, onGround bool)
 }
 
 func NewSession(conn net.Conn, handlers SessionHandlers) *Session {
@@ -265,6 +266,14 @@ func (s *Session) handlePlay() error {
 
 	s.keepAlive = time.Now()
 
+	// Set initial position and broadcast to other players
+	s.handlers.UpdatePlayerPosition(s.username, 0, 100, 0, 0, 0, true)
+
+	// Sync player position (spawn at 0, 100, 0)
+	if err := SendPlayerPositionAndLookPacket(s.conn, 0, 100, 0, 0, 0, 0, 0); err != nil {
+		return fmt.Errorf("send position sync: %w", err)
+	}
+
 	// Handle play state packets
 	for {
 		packet, err := ReadPacket(s.conn)
@@ -278,9 +287,107 @@ func (s *Session) handlePlay() error {
 			continue
 		}
 
-		// Handle other play packets (movement, chat, block edits)
-		// TODO: Implement play packet handling
+		// Handle player position (0x18)
+		if packet.ID == 0x18 {
+			if err := s.handlePlayerPosition(packet.Data); err != nil {
+				return fmt.Errorf("handle position: %w", err)
+			}
+			continue
+		}
+
+		// Handle player position and look (0x19)
+		if packet.ID == 0x19 {
+			if err := s.handlePlayerPositionAndLook(packet.Data); err != nil {
+				return fmt.Errorf("handle position/look: %w", err)
+			}
+			continue
+		}
+
+		// Handle player look (0x1A)
+		if packet.ID == 0x1A {
+			if err := s.handlePlayerLook(packet.Data); err != nil {
+				return fmt.Errorf("handle look: %w", err)
+			}
+			continue
+		}
+
+		// Handle other play packets (chat, block edits)
+		// TODO: Implement additional play packet handling
 	}
+}
+
+func (s *Session) handlePlayerPosition(data []byte) error {
+	buf := bytes.NewReader(data)
+
+	var x, y, z float64
+	if err := binary.Read(buf, binary.BigEndian, &x); err != nil {
+		return err
+	}
+	if err := binary.Read(buf, binary.BigEndian, &y); err != nil {
+		return err
+	}
+	if err := binary.Read(buf, binary.BigEndian, &z); err != nil {
+		return err
+	}
+
+	var onGround byte
+	if err := binary.Read(buf, binary.BigEndian, &onGround); err != nil {
+		return err
+	}
+
+	s.handlers.UpdatePlayerPosition(s.username, x, y, z, 0, 0, onGround == 1)
+	return nil
+}
+
+func (s *Session) handlePlayerPositionAndLook(data []byte) error {
+	buf := bytes.NewReader(data)
+
+	var x, y, z float64
+	if err := binary.Read(buf, binary.BigEndian, &x); err != nil {
+		return err
+	}
+	if err := binary.Read(buf, binary.BigEndian, &y); err != nil {
+		return err
+	}
+	if err := binary.Read(buf, binary.BigEndian, &z); err != nil {
+		return err
+	}
+
+	var yaw, pitch float32
+	if err := binary.Read(buf, binary.BigEndian, &yaw); err != nil {
+		return err
+	}
+	if err := binary.Read(buf, binary.BigEndian, &pitch); err != nil {
+		return err
+	}
+
+	var onGround byte
+	if err := binary.Read(buf, binary.BigEndian, &onGround); err != nil {
+		return err
+	}
+
+	s.handlers.UpdatePlayerPosition(s.username, x, y, z, yaw, pitch, onGround == 1)
+	return nil
+}
+
+func (s *Session) handlePlayerLook(data []byte) error {
+	buf := bytes.NewReader(data)
+
+	var yaw, pitch float32
+	if err := binary.Read(buf, binary.BigEndian, &yaw); err != nil {
+		return err
+	}
+	if err := binary.Read(buf, binary.BigEndian, &pitch); err != nil {
+		return err
+	}
+
+	var onGround byte
+	if err := binary.Read(buf, binary.BigEndian, &onGround); err != nil {
+		return err
+	}
+
+	s.handlers.UpdatePlayerPosition(s.username, 0, 0, 0, yaw, pitch, onGround == 1)
+	return nil
 }
 
 func (s *Session) sendLoginPlay() error {
