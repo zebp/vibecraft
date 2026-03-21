@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"log/slog"
 	"net"
 	"time"
 
@@ -27,6 +28,7 @@ type SessionHandlers interface {
 	UpdatePlayerPosition(username string, x, y, z float64, yaw, pitch float32, onGround bool)
 	GetWorld() interface{}
 	BroadcastBlockChange(x, y, z int32, blockID uint16)
+	BroadcastChatMessage(senderUsername string, message string)
 }
 
 func NewSession(conn net.Conn, handlers SessionHandlers) *Session {
@@ -336,8 +338,15 @@ func (s *Session) handlePlay() error {
 			continue
 		}
 
-		// Handle other play packets (chat, block edits)
-		// TODO: Implement additional play packet handling
+		// Handle chat message (0x05)
+		if packet.ID == 0x05 {
+			if err := s.handleChatMessage(packet.Data); err != nil {
+				slog.Warn("chat message rejected", "username", s.username, "error", err)
+			}
+			continue
+		}
+
+		// Handle other play packets
 	}
 }
 
@@ -471,6 +480,17 @@ func (s *Session) handleUseItemOn(data []byte) error {
 		s.handlers.BroadcastBlockChange(newX, newY, newZ, 1)
 	}
 
+	return nil
+}
+
+func (s *Session) handleChatMessage(data []byte) error {
+	msg, err := ReadChatMessagePacket(data)
+	if err != nil {
+		return err
+	}
+
+	// Broadcast the chat message to all players
+	s.handlers.BroadcastChatMessage(s.username, msg.Message)
 	return nil
 }
 

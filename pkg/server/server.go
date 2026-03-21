@@ -291,5 +291,19 @@ func (s *Server) BroadcastBlockChange(x, y, z int32, blockID uint16) {
 	}
 }
 
+// BroadcastChatMessage broadcasts a chat message to all connected players
+func (s *Server) BroadcastChatMessage(senderUsername string, message string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	slog.Info("chat message", "username", senderUsername, "message", message)
+
+	for _, player := range s.players {
+		if err := protocol.SendChatMessagePacket(player.Conn, senderUsername, message); err != nil {
+			slog.Warn("failed to send chat message", "target", player.Username, "error", err)
+		}
+	}
+}
+
 // Ensure Server implements protocol.SessionHandlers
 var _ protocol.SessionHandlers = (*Server)(nil)
