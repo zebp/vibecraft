@@ -1,6 +1,7 @@
 package world
 
 import (
+	"log"
 	"math"
 )
 
@@ -15,21 +16,48 @@ type World struct {
 	noise  *PerlinNoise
 	spawnX int32
 	spawnZ int32
+	store  *RegionStore
 }
 
-func New() *World {
+func New(worldDir string) (*World, error) {
+	store, err := NewRegionStore(worldDir)
+	if err != nil {
+		return nil, err
+	}
+
 	return &World{
 		chunks: make(map[[2]int32]*Chunk),
 		noise:  NewPerlinNoise(TerrainSeed),
 		spawnX: 0,
 		spawnZ: 0,
+		store:  store,
+	}, nil
+}
+
+func (w *World) Close() error {
+	if w.store != nil {
+		return w.store.Close()
 	}
+	return nil
 }
 
 func (w *World) GetChunk(cx, cz int32) *Chunk {
 	key := [2]int32{cx, cz}
 	if chunk, ok := w.chunks[key]; ok {
 		return chunk
+	}
+
+	// Try to load from disk first
+	if w.store != nil {
+		chunk, err := w.store.LoadChunk(cx, cz)
+		if err != nil {
+			log.Printf("Error loading chunk %d,%d: %v", cx, cz, err)
+		}
+		if chunk != nil {
+			chunk.Dirty = false
+			w.chunks[key] = chunk
+			return chunk
+		}
 	}
 
 	// Generate new chunk
@@ -126,6 +154,23 @@ func (w *World) GetDirtyChunks() []*Chunk {
 
 func (w *World) MarkChunkClean(chunk *Chunk) {
 	chunk.Dirty = false
+}
+
+func (w *World) Save() error {
+	if w.store == nil {
+		return nil
+	}
+
+	dirtyChunks := w.GetDirtyChunks()
+	for _, chunk := range dirtyChunks {
+		if err := w.store.SaveChunk(chunk); err != nil {
+			log.Printf("Error saving chunk %d,%d: %v", chunk.X, chunk.Z, err)
+			return err
+		}
+		w.MarkChunkClean(chunk)
+	}
+
+	return nil
 }
 
 func (w *World) GetChunksInRadius(centerX, centerZ int32, radius int) []*Chunk {

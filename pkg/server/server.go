@@ -40,15 +40,22 @@ type Player struct {
 	OnGround   bool
 }
 
-func New(cfg Config) *Server {
+func New(cfg Config) (*Server, error) {
 	ctx, cancel := context.WithCancel(context.Background())
+
+	w, err := world.New(cfg.WorldDir)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("failed to create world: %w", err)
+	}
+
 	return &Server{
 		cfg:     cfg,
 		ctx:     ctx,
 		cancel:  cancel,
 		players: make(map[string]*Player),
-		world:   world.New(),
-	}
+		world:   w,
+	}, nil
 }
 
 func (s *Server) Start() error {
@@ -71,6 +78,17 @@ func (s *Server) Stop() {
 	s.cancel()
 	if s.ln != nil {
 		s.ln.Close()
+	}
+
+	// Save world on shutdown
+	if s.world != nil {
+		slog.Info("saving world...")
+		if err := s.world.Save(); err != nil {
+			slog.Error("failed to save world", "error", err)
+		}
+		if err := s.world.Close(); err != nil {
+			slog.Error("failed to close world", "error", err)
+		}
 	}
 }
 

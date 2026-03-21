@@ -38,7 +38,11 @@ func main() {
 		Level: level,
 	})))
 
-	srv := server.New(cfg)
+	srv, err := server.New(cfg)
+	if err != nil {
+		slog.Error("failed to create server", "error", err)
+		os.Exit(1)
+	}
 	if err := srv.Start(); err != nil {
 		slog.Error("server failed", "error", err)
 		os.Exit(1)
