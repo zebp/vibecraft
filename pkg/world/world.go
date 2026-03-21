@@ -186,3 +186,37 @@ func (w *World) GetChunksInRadius(centerX, centerZ int32, radius int) []*Chunk {
 
 	return chunks
 }
+
+// SetBlockAt sets a block at world coordinates
+func (w *World) SetBlockAt(x, y, z int32, block uint16) {
+	if y < MinY || y >= MaxY {
+		return
+	}
+
+	cx := x >> 4
+	cz := z >> 4
+	chunk := w.GetChunk(cx, cz)
+
+	lx := int(x & 0xF)
+	lz := int(z & 0xF)
+	ly := int(y)
+
+	chunk.SetBlock(lx, ly, lz, block)
+}
+
+// GetBlockAt gets a block at world coordinates
+func (w *World) GetBlockAt(x, y, z int32) uint16 {
+	if y < MinY || y >= MaxY {
+		return BlockAir
+	}
+
+	cx := x >> 4
+	cz := z >> 4
+	chunk := w.GetChunk(cx, cz)
+
+	lx := int(x & 0xF)
+	lz := int(z & 0xF)
+	ly := int(y)
+
+	return chunk.GetBlock(lx, ly, lz)
+}

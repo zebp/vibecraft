@@ -281,5 +281,15 @@ func (s *Server) GetWorld() interface{} {
 	return s.world
 }
 
+// BroadcastBlockChange broadcasts a block change to all connected players
+func (s *Server) BroadcastBlockChange(x, y, z int32, blockID uint16) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for _, player := range s.players {
+		protocol.SendBlockUpdatePacket(player.Conn, x, y, z, blockID)
+	}
+}
+
 // Ensure Server implements protocol.SessionHandlers
 var _ protocol.SessionHandlers = (*Server)(nil)

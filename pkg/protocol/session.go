@@ -26,6 +26,7 @@ type SessionHandlers interface {
 	UnregisterPlayer(username string)
 	UpdatePlayerPosition(username string, x, y, z float64, yaw, pitch float32, onGround bool)
 	GetWorld() interface{}
+	BroadcastBlockChange(x, y, z int32, blockID uint16)
 }
 
 func NewSession(conn net.Conn, handlers SessionHandlers) *Session {
@@ -319,6 +320,22 @@ func (s *Session) handlePlay() error {
 			continue
 		}
 
+		// Handle player digging (0x1A) - actually 0x1A is player digging in 1.21.10
+		if packet.ID == 0x1A {
+			if err := s.handlePlayerDigging(packet.Data); err != nil {
+				return fmt.Errorf("handle digging: %w", err)
+			}
+			continue
+		}
+
+		// Handle block placement (0x38 Use Item On)
+		if packet.ID == 0x38 {
+			if err := s.handleUseItemOn(packet.Data); err != nil {
+				return fmt.Errorf("handle use item: %w", err)
+			}
+			continue
+		}
+
 		// Handle other play packets (chat, block edits)
 		// TODO: Implement additional play packet handling
 	}
@@ -395,6 +412,65 @@ func (s *Session) handlePlayerLook(data []byte) error {
 	}
 
 	s.handlers.UpdatePlayerPosition(s.username, 0, 0, 0, yaw, pitch, onGround == 1)
+	return nil
+}
+
+func (s *Session) handlePlayerDigging(data []byte) error {
+	digging, err := ReadPlayerDiggingPacket(data)
+	if err != nil {
+		return err
+	}
+
+	// Status 0 = started digging, 1 = cancelled digging, 2 = finished digging
+	if digging.Status == 0 || digging.Status == 2 {
+		w, ok := s.handlers.GetWorld().(interface {
+			SetBlockAt(x, y, z int32, block uint16)
+		})
+		if ok {
+			w.SetBlockAt(digging.X, digging.Y, digging.Z, 0) // 0 = air
+			s.handlers.BroadcastBlockChange(digging.X, digging.Y, digging.Z, 0)
+		}
+	}
+
+	return nil
+}
+
+func (s *Session) handleUseItemOn(data []byte) error {
+	itemOn, err := ReadUseItemOnPacket(data)
+	if err != nil {
+		return err
+	}
+
+	// Calculate the position of the new block based on face
+	var newX, newY, newZ int32
+	newX = itemOn.X
+	newY = itemOn.Y
+	newZ = itemOn.Z
+
+	switch itemOn.Face {
+	case 0: // Bottom
+		newY--
+	case 1: // Top
+		newY++
+	case 2: // North
+		newZ--
+	case 3: // South
+		newZ++
+	case 4: // West
+		newX--
+	case 5: // East
+		newX++
+	}
+
+	w, ok := s.handlers.GetWorld().(interface {
+		SetBlockAt(x, y, z int32, block uint16)
+	})
+	if ok {
+		// Place stone block (ID 1) for now - in creative mode players can place any block
+		w.SetBlockAt(newX, newY, newZ, 1) // 1 = stone
+		s.handlers.BroadcastBlockChange(newX, newY, newZ, 1)
+	}
+
 	return nil
 }
 
