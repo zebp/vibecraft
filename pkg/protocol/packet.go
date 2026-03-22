@@ -2,8 +2,11 @@ package protocol
 
 import (
 	"bytes"
+	"encoding/hex"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 )
 
 // VarInt is a variable-length integer encoding used by Minecraft
@@ -130,4 +133,46 @@ func (s State) String() string {
 	default:
 		return "UNKNOWN"
 	}
+}
+
+// LoggingConn wraps a net.Conn to log all packets
+type LoggingConn struct {
+	net.Conn
+	state    State
+	username string
+}
+
+func NewLoggingConn(conn net.Conn, state State) *LoggingConn {
+	return &LoggingConn{Conn: conn, state: state}
+}
+
+func (lc *LoggingConn) SetUsername(username string) {
+	lc.username = username
+}
+
+func (lc *LoggingConn) SetState(state State) {
+	lc.state = state
+}
+
+func (lc *LoggingConn) Read(b []byte) (n int, err error) {
+	n, err = lc.Conn.Read(b)
+	if n > 0 {
+		slog.Debug("raw read", "bytes", n, "state", lc.state.String(), "username", lc.username)
+	}
+	return n, err
+}
+
+func (lc *LoggingConn) Write(b []byte) (n int, err error) {
+	n, err = lc.Conn.Write(b)
+	if n > 0 {
+		slog.Debug("raw write", "bytes", n, "hex", hex.EncodeToString(b[:min(50, len(b))]), "state", lc.state.String(), "username", lc.username)
+	}
+	return n, err
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }

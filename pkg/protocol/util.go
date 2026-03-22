@@ -2,7 +2,10 @@ package protocol
 
 import (
 	"crypto/md5"
+	"encoding/hex"
+	"fmt"
 	"io"
+	"log/slog"
 )
 
 // WriteVarInt writes a VarInt to the writer
@@ -31,4 +34,19 @@ func generateOfflineUUID(username string) [16]byte {
 	hash[8] = (hash[8] & 0x3F) | 0x80
 
 	return hash
+}
+
+// DumpPacket logs packet details with hex dump for debugging
+func DumpPacket(direction string, packet *Packet) {
+	slog.Debug("packet dump",
+		"direction", direction,
+		"id", fmt.Sprintf("0x%02X", packet.ID),
+		"len", len(packet.Data),
+		"hex", hex.EncodeToString(packet.Data),
+	)
+}
+
+// DumpHex returns a hex string for debugging
+func DumpHex(data []byte) string {
+	return hex.EncodeToString(data)
 }

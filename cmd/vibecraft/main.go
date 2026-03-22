@@ -38,6 +38,8 @@ func main() {
 		Level: level,
 	})))
 
+	slog.Info("starting server", "log_level", cfg.LogLevel, "parsed_level", level)
+
 	srv, err := server.New(cfg)
 	if err != nil {
 		slog.Error("failed to create server", "error", err)

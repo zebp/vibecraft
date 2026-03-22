@@ -53,11 +53,20 @@ func SendChunkDataPacket(w io.Writer, chunk *world.Chunk) error {
 	WriteVarInt(&buf, 0)
 
 	packet := &Packet{
-		ID:   0x25,
+		ID:   0x2C,
 		Data: buf.Bytes(),
 	}
 
 	_, err = packet.WriteTo(w)
+	return err
+}
+
+func SendBundleDelimiter(w io.Writer) error {
+	packet := &Packet{
+		ID:   0x00,
+		Data: []byte{},
+	}
+	_, err := packet.WriteTo(w)
 	return err
 }
 
@@ -70,7 +79,7 @@ func SendCenterChunkPacket(w io.Writer, x, z int32) error {
 	WriteVarInt(&buf, VarInt(z))
 
 	packet := &Packet{
-		ID:   0x52,
+		ID:   0x5C,
 		Data: buf.Bytes(),
 	}
 

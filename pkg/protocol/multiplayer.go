@@ -29,7 +29,7 @@ func SendPlayerInfoPacket(conn net.Conn, username string, entityID int32) error 
 	buf.WriteByte(0)
 
 	packet := &Packet{
-		ID:   0x3E,
+		ID:   0x44,
 		Data: buf.Bytes(),
 	}
 
@@ -78,7 +78,7 @@ func SendRemoveEntityPacket(conn net.Conn, entityID int32) error {
 	WriteVarInt(&buf, VarInt(entityID))
 
 	packet := &Packet{
-		ID:   0x40,
+		ID:   0x4B,
 		Data: buf.Bytes(),
 	}
 
@@ -166,7 +166,7 @@ func SendPlayerPositionAndLookPacket(conn net.Conn, x, y, z float64, yaw, pitch 
 	WriteVarInt(&buf, VarInt(teleportID))
 
 	packet := &Packet{
-		ID:   0x40,
+		ID:   0x46,
 		Data: buf.Bytes(),
 	}
 

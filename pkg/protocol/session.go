@@ -133,6 +133,16 @@ func (s *Session) handleLogin() error {
 		return fmt.Errorf("send login success: %w", err)
 	}
 
+	// Wait for Login Acknowledged (0x03) from client
+	ackPacket, err := ReadPacket(s.conn)
+	if err != nil {
+		return fmt.Errorf("read login acknowledged: %w", err)
+	}
+	if ackPacket.ID != 0x03 {
+		return fmt.Errorf("expected login acknowledged (0x03), got: 0x%02X", ackPacket.ID)
+	}
+	slog.Debug("received Login Acknowledged", "username", s.username)
+
 	// Transition to configuration
 	s.state = StateConfiguration
 	return nil
@@ -151,9 +161,6 @@ func (s *Session) sendLoginSuccess() error {
 	// Number of properties (VarInt) - 0 for offline mode
 	WriteVarInt(&buf, 0)
 
-	// Strict error handling (boolean) - false
-	buf.WriteByte(0)
-
 	packet := &Packet{
 		ID:   0x02,
 		Data: buf.Bytes(),
@@ -164,66 +171,84 @@ func (s *Session) sendLoginSuccess() error {
 }
 
 func (s *Session) handleConfiguration() error {
-	// Client sends plugin messages and known packs
-	// We need to acknowledge and then send server configuration
+	slog.Debug("configuration started", "username", s.username)
+	packetCount := 0
 
-	// Read client information
+	// Read client information and plugin messages first
 	for {
 		packet, err := ReadPacket(s.conn)
 		if err != nil {
 			return fmt.Errorf("read configuration packet: %w", err)
 		}
+		packetCount++
+
+		DumpPacket("serverbound", packet)
+		slog.Debug("configuration packet received",
+			"count", packetCount,
+			"id", fmt.Sprintf("0x%02X", packet.ID),
+			"dataLen", len(packet.Data),
+			"username", s.username)
 
 		switch packet.ID {
 		case 0x00: // Client information
-			// Acknowledge
-			if err := s.sendConfigurationAck(); err != nil {
-				return err
+			slog.Debug("client information received", "username", s.username)
+			// After receiving client info and plugin messages, send our configuration
+			if err := s.sendClientboundKnownPacks(); err != nil {
+				return fmt.Errorf("send clientbound known packs: %w", err)
 			}
-		case 0x01: // Plugin message
-			// Acknowledge
-			if err := s.sendConfigurationAck(); err != nil {
-				return err
-			}
-		case 0x02: // Known packs
+			continue
+		case 0x02: // Plugin message (configuration)
+			slog.Debug("plugin message received", "username", s.username)
+			continue
+		case 0x07: // Serverbound Known Packs
+			slog.Debug("serverbound known packs received", "username", s.username)
 			// Send registry data and finish configuration
 			if err := s.sendRegistryData(); err != nil {
-				return err
+				return fmt.Errorf("send registry data: %w", err)
 			}
 			if err := s.sendFinishConfiguration(); err != nil {
-				return err
+				return fmt.Errorf("send finish configuration: %w", err)
 			}
-			// Wait for client acknowledgement
+			// Wait for client acknowledgement (Acknowledge Finish Configuration = 0x03)
+			slog.Debug("waiting for finish configuration ack", "username", s.username)
 			ack, err := ReadPacket(s.conn)
 			if err != nil {
 				return fmt.Errorf("read configuration ack: %w", err)
 			}
+			packetCount++
+			DumpPacket("serverbound", ack)
+			slog.Debug("received configuration ack", "id", fmt.Sprintf("0x%02X", ack.ID), "username", s.username)
 			if ack.ID != 0x03 {
-				return fmt.Errorf("unexpected packet during finish: %d", ack.ID)
+				return fmt.Errorf("expected ack finish config (0x03), got: 0x%02X (dec:%d)", ack.ID, ack.ID)
 			}
 			s.state = StatePlay
+			slog.Debug("configuration complete, entering play state", "username", s.username)
 			return nil
 		default:
-			return fmt.Errorf("unexpected configuration packet: %d", packet.ID)
+			return fmt.Errorf("unexpected configuration packet 0x%02X at packet #%d", packet.ID, packetCount)
 		}
 	}
 }
 
-func (s *Session) sendConfigurationAck() error {
+func (s *Session) sendClientboundKnownPacks() error {
+	// Clientbound Known Packs (0x0E) - tell client what packs we support
+	var buf bytes.Buffer
+
+	// Number of known packs
+	WriteVarInt(&buf, 0)
+
 	packet := &Packet{
-		ID:   0x03,
-		Data: []byte{},
+		ID:   0x0E,
+		Data: buf.Bytes(),
 	}
+	DumpPacket("clientbound", packet)
+	slog.Debug("sending Clientbound Known Packs", "id", "0x0E", "username", s.username)
 	_, err := packet.WriteTo(s.conn)
 	return err
 }
 
 func (s *Session) sendRegistryData() error {
 	// Send minimal registry data required for 1.21.10
-	// This is a simplified version - we need to send dimension type and biome registries
-
-	// For now, send empty registry data as a placeholder
-	// In a full implementation, this would include dimension types, biomes, etc.
 	var buf bytes.Buffer
 
 	// Registry ID
@@ -232,15 +257,21 @@ func (s *Session) sendRegistryData() error {
 	WriteVarInt(&buf, 1)
 	// Entry name
 	WriteString(&buf, "minecraft:overworld")
-	// Has data
+	// Has data - true, we need to provide actual registry data
 	buf.WriteByte(1)
-	// Data (simplified)
-	WriteVarInt(&buf, 0)
+
+	// Write the dimension type data as NBT
+	// This needs to be a proper NBT compound with all required fields
+	dimensionNBT := s.encodeDimensionTypeNBT()
+	WriteVarInt(&buf, VarInt(len(dimensionNBT)))
+	buf.Write(dimensionNBT)
 
 	packet := &Packet{
 		ID:   0x07,
 		Data: buf.Bytes(),
 	}
+	DumpPacket("clientbound", packet)
+	slog.Debug("sending Registry Data", "id", "0x07", "username", s.username)
 
 	_, err := packet.WriteTo(s.conn)
 	return err
@@ -251,11 +282,15 @@ func (s *Session) sendFinishConfiguration() error {
 		ID:   0x03,
 		Data: []byte{},
 	}
+	DumpPacket("clientbound", packet)
+	slog.Debug("sending Finish Configuration", "id", "0x03", "username", s.username)
 	_, err := packet.WriteTo(s.conn)
 	return err
 }
 
 func (s *Session) handlePlay() error {
+	slog.Debug("entering play state", "username", s.username)
+
 	// Register player and get entity ID
 	entityID, err := s.handlers.RegisterPlayer(s.username, s.conn)
 	if err != nil {
@@ -263,16 +298,25 @@ func (s *Session) handlePlay() error {
 		return err
 	}
 	s.entityID = entityID
+	slog.Debug("player registered", "username", s.username, "entityID", entityID)
 	defer s.handlers.UnregisterPlayer(s.username)
 
 	// Send initial play state packets
+	slog.Debug("sending login play packet", "username", s.username)
 	if err := s.sendLoginPlay(); err != nil {
 		return fmt.Errorf("send login play: %w", err)
+	}
+
+	// Send Player Info Update to add player to tab list (REQUIRED!)
+	slog.Debug("sending player info update", "username", s.username)
+	if err := s.sendPlayerInfoUpdate(); err != nil {
+		return fmt.Errorf("send player info update: %w", err)
 	}
 
 	s.keepAlive = time.Now()
 
 	// Send chunks to the player
+	slog.Debug("sending chunks", "username", s.username)
 	if err := s.sendChunks(); err != nil {
 		return fmt.Errorf("send chunks: %w", err)
 	}
@@ -281,15 +325,34 @@ func (s *Session) handlePlay() error {
 	s.handlers.UpdatePlayerPosition(s.username, 0, 100, 0, 0, 0, true)
 
 	// Sync player position (spawn at 0, 100, 0)
+	slog.Debug("sending player position sync", "username", s.username)
 	if err := SendPlayerPositionAndLookPacket(s.conn, 0, 100, 0, 0, 0, 0, 0); err != nil {
 		return fmt.Errorf("send position sync: %w", err)
 	}
 
+	// Send bundle delimiter to flush all initial packets
+	if err := SendBundleDelimiter(s.conn); err != nil {
+		return fmt.Errorf("send final bundle delimiter: %w", err)
+	}
+
+	slog.Debug("play state initialized, waiting for client packets", "username", s.username)
+
 	// Handle play state packets
+	packetCount := 0
 	for {
 		packet, err := ReadPacket(s.conn)
 		if err != nil {
 			return fmt.Errorf("read play packet: %w", err)
+		}
+		packetCount++
+
+		if packetCount <= 5 || packet.ID != 0x18 {
+			// Log first 5 packets and any non-keepalive packets
+			DumpPacket("serverbound", packet)
+			slog.Debug("play packet received",
+				"count", packetCount,
+				"id", fmt.Sprintf("0x%02X", packet.ID),
+				"username", s.username)
 		}
 
 		// Handle keep alive responses
@@ -346,7 +409,8 @@ func (s *Session) handlePlay() error {
 			continue
 		}
 
-		// Handle other play packets
+		// Handle other play packets - just log them for now
+		slog.Debug("unhandled play packet", "id", fmt.Sprintf("0x%02X", packet.ID), "username", s.username)
 	}
 }
 
@@ -495,11 +559,13 @@ func (s *Session) handleChatMessage(data []byte) error {
 }
 
 func (s *Session) sendLoginPlay() error {
+	slog.Debug("sending Login Play packet", "username", s.username)
+
 	// Send login play packet with spawn information
 	var buf bytes.Buffer
 
-	// Entity ID
-	binary.Write(&buf, binary.BigEndian, int32(1))
+	// Entity ID - use the registered entity ID
+	binary.Write(&buf, binary.BigEndian, s.entityID)
 	// Is hardcore
 	buf.WriteByte(0)
 	// Dimension count
@@ -535,21 +601,32 @@ func (s *Session) sendLoginPlay() error {
 	buf.WriteByte(0)
 	// Portal cooldown
 	WriteVarInt(&buf, 0)
+	// Enforces secure chat (added in 1.21)
+	buf.WriteByte(0)
 
 	packet := &Packet{
-		ID:   0x2B,
+		ID:   0x30,
 		Data: buf.Bytes(),
 	}
 
+	DumpPacket("clientbound", packet)
 	if _, err := packet.WriteTo(s.conn); err != nil {
-		return err
+		return fmt.Errorf("write login play: %w", err)
+	}
+
+	// Send bundle delimiter to group packets
+	if err := SendBundleDelimiter(s.conn); err != nil {
+		return fmt.Errorf("send bundle delimiter after login play: %w", err)
 	}
 
 	// Send player abilities (creative mode flying)
+	slog.Debug("sending Player Abilities", "username", s.username)
 	return s.sendPlayerAbilities()
 }
 
 func (s *Session) sendPlayerAbilities() error {
+	slog.Debug("sending Player Abilities packet", "username", s.username)
+
 	var buf bytes.Buffer
 
 	// Flags: invulnerable, flying, allow flying, creative mode
@@ -560,12 +637,16 @@ func (s *Session) sendPlayerAbilities() error {
 	binary.Write(&buf, binary.BigEndian, float32(0.1))
 
 	packet := &Packet{
-		ID:   0x36,
+		ID:   0x3E,
 		Data: buf.Bytes(),
 	}
 
+	DumpPacket("clientbound", packet)
 	_, err := packet.WriteTo(s.conn)
-	return err
+	if err != nil {
+		return fmt.Errorf("write player abilities: %w", err)
+	}
+	return nil
 }
 
 func (s *Session) sendDisconnect(reason string) {
@@ -573,35 +654,221 @@ func (s *Session) sendDisconnect(reason string) {
 	WriteString(&buf, fmt.Sprintf(`{"text":"%s"}`, reason))
 
 	packet := &Packet{
-		ID:   0x1B,
+		ID:   0x20,
 		Data: buf.Bytes(),
 	}
 
 	packet.WriteTo(s.conn)
 }
 
+func (s *Session) sendPlayerInfoUpdate() error {
+	// Player Info Update (0x44) - adds player to tab list
+	var buf bytes.Buffer
+
+	// Actions bitmask: 0x01 (Add Player) | 0x04 (Update Game Mode) | 0x08 (Update Listed)
+	buf.WriteByte(0x0D) // Actions: Add Player + Update Game Mode + Update Listed
+
+	// Number of players
+	WriteVarInt(&buf, 1)
+
+	// Player UUID (16 bytes)
+	uuid := generateOfflineUUID(s.username)
+	buf.Write(uuid[:])
+
+	// Add Player action fields:
+	// Username
+	WriteString(&buf, s.username)
+	// Number of properties (VarInt) - 0 for offline mode
+	WriteVarInt(&buf, 0)
+
+	// Update Game Mode action fields:
+	// Game mode (VarInt) - 1 = Creative
+	WriteVarInt(&buf, 1)
+
+	// Update Listed action fields:
+	// Listed (Boolean) - true
+	buf.WriteByte(1)
+
+	packet := &Packet{
+		ID:   0x44,
+		Data: buf.Bytes(),
+	}
+
+	DumpPacket("clientbound", packet)
+	slog.Debug("sending Player Info Update", "id", "0x44", "username", s.username)
+	_, err := packet.WriteTo(s.conn)
+	return err
+}
+
+func (s *Session) encodeDimensionTypeNBT() []byte {
+	// Build proper NBT compound for dimension type
+	// Tags: 0x01=Byte, 0x03=Int, 0x05=Float, 0x06=Double, 0x08=String, 0x0A=Compound, 0x00=End
+	var buf bytes.Buffer
+
+	// TAG_Compound start with name
+	buf.WriteByte(0x0A) // TAG_Compound
+	buf.WriteByte(0x00) // Name length high
+	buf.WriteByte(0x00) // Name length low (empty name)
+
+	// natural: true (byte)
+	buf.WriteByte(0x01) // Byte tag
+	buf.WriteByte(0x00) // Name length high
+	buf.WriteByte(0x07) // Name length low (7 bytes for "natural")
+	buf.WriteString("natural")
+	buf.WriteByte(0x01) // Value: true
+
+	// ambient_light: 1.0 (float)
+	buf.WriteByte(0x05) // Float tag
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x0D) // 13 bytes for "ambient_light"
+	buf.WriteString("ambient_light")
+	binary.Write(&buf, binary.BigEndian, float32(1.0))
+
+	// has_skylight: true (byte)
+	buf.WriteByte(0x01)
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x0B) // 11 bytes for "has_skylight"
+	buf.WriteString("has_skylight")
+	buf.WriteByte(0x01)
+
+	// has_ceiling: false (byte)
+	buf.WriteByte(0x01)
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x0B) // 11 bytes for "has_ceiling"
+	buf.WriteString("has_ceiling")
+	buf.WriteByte(0x00)
+
+	// ultrawarm: false (byte)
+	buf.WriteByte(0x01)
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x09) // 9 bytes for "ultrawarm"
+	buf.WriteString("ultrawarm")
+	buf.WriteByte(0x00)
+
+	// coordinate_scale: 1.0 (double)
+	buf.WriteByte(0x06) // Double tag
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x10) // 16 bytes for "coordinate_scale"
+	buf.WriteString("coordinate_scale")
+	binary.Write(&buf, binary.BigEndian, float64(1.0))
+
+	// bed_works: true (byte)
+	buf.WriteByte(0x01)
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x09) // 9 bytes for "bed_works"
+	buf.WriteString("bed_works")
+	buf.WriteByte(0x01)
+
+	// respawn_anchor_works: true (byte)
+	buf.WriteByte(0x01)
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x14) // 20 bytes for "respawn_anchor_works"
+	buf.WriteString("respawn_anchor_works")
+	buf.WriteByte(0x01)
+
+	// min_y: -64 (int)
+	buf.WriteByte(0x03) // Int tag
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x05) // 5 bytes for "min_y"
+	buf.WriteString("min_y")
+	binary.Write(&buf, binary.BigEndian, int32(-64))
+
+	// height: 384 (int)
+	buf.WriteByte(0x03)
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x06) // 6 bytes for "height"
+	buf.WriteString("height")
+	binary.Write(&buf, binary.BigEndian, int32(384))
+
+	// logical_height: 384 (int)
+	buf.WriteByte(0x03)
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x0D) // 13 bytes for "logical_height"
+	buf.WriteString("logical_height")
+	binary.Write(&buf, binary.BigEndian, int32(384))
+
+	// infiniburn: "#minecraft:infiniburn_overworld" (string)
+	infiniburn := "#minecraft:infiniburn_overworld"
+	buf.WriteByte(0x08) // String tag
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x0B) // 11 bytes for "infiniburn"
+	buf.WriteString("infiniburn")
+	binary.Write(&buf, binary.BigEndian, int16(len(infiniburn)))
+	buf.WriteString(infiniburn)
+
+	// effects: "minecraft:overworld" (string)
+	effects := "minecraft:overworld"
+	buf.WriteByte(0x08)
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x07) // 7 bytes for "effects"
+	buf.WriteString("effects")
+	binary.Write(&buf, binary.BigEndian, int16(len(effects)))
+	buf.WriteString(effects)
+
+	// piglin_safe: false (byte)
+	buf.WriteByte(0x01)
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x0B) // 11 bytes for "piglin_safe"
+	buf.WriteString("piglin_safe")
+	buf.WriteByte(0x00)
+
+	// has_raids: true (byte)
+	buf.WriteByte(0x01)
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x09) // 9 bytes for "has_raids"
+	buf.WriteString("has_raids")
+	buf.WriteByte(0x01)
+
+	// monster_spawn_block_light_limit: 0 (int)
+	buf.WriteByte(0x03)
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x1F) // 31 bytes for "monster_spawn_block_light_limit"
+	buf.WriteString("monster_spawn_block_light_limit")
+	binary.Write(&buf, binary.BigEndian, int32(0))
+
+	// monster_spawn_light_level: 0 compound (int min, int max)
+	buf.WriteByte(0x03)
+	buf.WriteByte(0x00)
+	buf.WriteByte(0x19) // 25 bytes for "monster_spawn_light_level"
+	buf.WriteString("monster_spawn_light_level")
+	binary.Write(&buf, binary.BigEndian, int32(0))
+
+	// TAG_End
+	buf.WriteByte(0x00)
+
+	return buf.Bytes()
+}
+
 func (s *Session) sendChunks() error {
+	slog.Debug("sending chunks", "username", s.username)
+
 	// Get the world from handlers
 	w, ok := s.handlers.GetWorld().(*world.World)
 	if !ok {
+		slog.Debug("no world available, skipping chunks", "username", s.username)
 		return nil
 	}
 
 	// Send chunks in a radius around spawn (0, 0)
 	const viewDistance = 3
+	chunkCount := 0
 	for x := -viewDistance; x <= viewDistance; x++ {
 		for z := -viewDistance; z <= viewDistance; z++ {
 			chunk := w.GetChunk(int32(x), int32(z))
+			slog.Debug("sending chunk", "x", x, "z", z, "username", s.username)
 			if err := SendChunkDataPacket(s.conn, chunk); err != nil {
 				return fmt.Errorf("send chunk %d,%d: %w", x, z, err)
 			}
+			chunkCount++
 		}
 	}
 
 	// Set the center chunk
+	slog.Debug("sending center chunk", "username", s.username)
 	if err := SendCenterChunkPacket(s.conn, 0, 0); err != nil {
 		return fmt.Errorf("send center chunk: %w", err)
 	}
 
+	slog.Debug("chunks sent", "count", chunkCount, "username", s.username)
 	return nil
 }
